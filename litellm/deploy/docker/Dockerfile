@@ -222,6 +222,17 @@ RUN mkdir -p /var/lib/litellm/ui /var/lib/litellm/assets && \
     cp litellm/proxy/logo.png /var/lib/litellm/assets/logo.png && \
     touch /var/lib/litellm/ui/.litellm_ui_ready
 
+# Prepare ownership in the builder so the runtime COPY does not duplicate the
+# venv (and every other copied tree) into a second layer just to chown it.
+# Ported from upstream PR #50694 (adapted to the consolidated root Dockerfile).
+RUN find /app/.venv -depth -type d -path "*/tornado/test" -exec rm -rf {} + && \
+    chown -R 65532:0 /app /var/lib/litellm && \
+    PRISMA_PATH="$(python -c 'import os, prisma; print(os.path.dirname(prisma.__file__))')" && \
+    PROXY_EXTRAS_PATH="$(python -c 'import os, litellm_proxy_extras; print(os.path.dirname(litellm_proxy_extras.__file__))')" && \
+    chgrp -R 0 "$PRISMA_PATH" "$PROXY_EXTRAS_PATH" /var/lib/litellm && \
+    chmod -R g=u,g+w "$PRISMA_PATH" "$PROXY_EXTRAS_PATH" /var/lib/litellm && \
+    chmod -R a+rX /opt/prisma
+
 FROM $LITELLM_BUILD_IMAGE AS liteadmin-builder
 COPY --from=uvbin /uv /usr/local/bin/uv
 RUN apk add --no-cache python-3.13
@@ -230,7 +241,10 @@ ADD --checksum=sha256:4fb1847e28e2be30ba76dac94f02c4903291326516a0f4ba772f6ffb8b
 RUN mkdir /tmp/liteadmin && tar xzf /tmp/liteadmin.tar.gz --strip-components=1 -C /tmp/liteadmin && \
     uv venv /opt/liteadmin --python python3.13 && \
     uv pip install --python /opt/liteadmin/bin/python --require-hashes -r /tmp/liteadmin/requirements.txt && \
-    uv pip install --python /opt/liteadmin/bin/python --no-deps /tmp/liteadmin
+    uv pip install --python /opt/liteadmin/bin/python --no-deps /tmp/liteadmin && \
+    chown -R 65532:0 /opt/liteadmin && \
+    chgrp -R 0 /opt/liteadmin && \
+    chmod -R g=u,g+w /opt/liteadmin
 
 # Runtime stage
 FROM $LITELLM_RUNTIME_IMAGE AS runtime-os-standard
@@ -267,6 +281,18 @@ RUN --mount=type=secret,id=cgr-token \
 
 FROM runtime-os-${FLAVOR} AS runtime-venv
 COPY --from=pgbouncer-builder /usr/local/bin/pgbouncer /usr/local/bin/pgbouncer
+
+# Pre-create destination directories with runtime ownership so COPY --from=builder
+# does not create a root-owned layer that a later chown would duplicate.
+RUN mkdir -p /app/.cache /app/.venv /app/docker /app/litellm/proxy \
+      /app/enterprise /app/litellm-proxy-extras /app/gateway /app/backend \
+      /app/migrations /app/ui/docker-entrypoint.d \
+      /opt/prisma /opt/liteadmin \
+      /var/lib/litellm/ui /var/lib/litellm/assets \
+      /var/run/litellm && \
+    chown -R 65532:0 /app /var/run/litellm && \
+    chown 65532:0 /var/lib/litellm && \
+    chmod -R g=u,g+w /app/.cache /var/run/litellm
 
 WORKDIR /app
 
@@ -309,14 +335,9 @@ COPY --from=builder /var/lib/litellm /var/lib/litellm
 COPY litellm/ui/nginx.conf /etc/nginx/nginx.conf
 COPY litellm/ui/docker-entrypoint.d/40-litellm-runtime-config.sh /app/ui/docker-entrypoint.d/40-litellm-runtime-config.sh
 
-RUN find /app/.venv -depth -type d -path "*/tornado/test" -exec rm -rf {} + && \
-    mkdir -p /app/.cache /var/run/litellm && \
-    chown -R 65532:0 /app /var/lib/litellm /var/run/litellm && \
-    chmod -R g=u,g+w /app/.cache /var/lib/litellm /var/run/litellm && \
-    PRISMA_PATH="$(python -c 'import os, prisma; print(os.path.dirname(prisma.__file__))')" && \
-    PROXY_EXTRAS_PATH="$(python -c 'import os, litellm_proxy_extras; print(os.path.dirname(litellm_proxy_extras.__file__))')" && \
-    chmod -R g=u,g+w "$PRISMA_PATH" "$PROXY_EXTRAS_PATH" && \
-    chmod -R a+rX /opt/prisma && \
+RUN mkdir -p /app/.cache /var/run/litellm && \
+    chown 65532:0 /etc/nginx/nginx.conf /app/ui/docker-entrypoint.d/40-litellm-runtime-config.sh && \
+    chmod g=u,g+w /app/.cache /var/run/litellm && \
     test -x /opt/prisma/binaries/node_modules/.bin/prisma && \
     test -f /opt/prisma/binaries/node_modules/prisma/build/index.js && \
     ls /opt/prisma/binaries/node_modules/@prisma/engines/query-engine-* >/dev/null && \
