@@ -1,3 +1,4 @@
+import hashlib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from functools import lru_cache, partial
 from types import MappingProxyType
@@ -28,6 +29,7 @@ from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
 from litellm.litellm_core_utils.llm_response_utils.convert_dict_to_response import (
     safe_convert_created_field,
 )
+from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
     drop_non_python_regex_patterns,
     flatten_combinators_and_drop_non_python_regex_patterns,
@@ -815,7 +817,7 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         sanitized_tools: Final = self._sanitized_tool_schemas_for_openai(
             model=model, tools=object_schema_tools, litellm_params=litellm_params
         )
-        return self._drop_foreign_tool_call_item_ids(stripped_input), sanitized_tools
+        return self._drop_foreign_tool_call_item_ids(self._normalize_signed_tool_ids(stripped_input)), sanitized_tools
 
     def _replayable_input(
         self, input: str | ResponseInputParam, reads_breakpoints: bool, maps_anthropic_tool_search: bool
@@ -983,6 +985,40 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
             return input
         replayable_items: Final = [item for item in input if not is_litellm_minted_reasoning_item(item)]
         return cast("ResponseInputParam", replayable_items)  # cast-ok: the surviving items keep their shape
+
+    def _normalize_signed_tool_ids(self, input: str | ResponseInputParam) -> str | ResponseInputParam:
+        if self.custom_llm_provider not in _PROVIDERS_VALIDATING_TOOL_CALL_ITEM_IDS or not isinstance(input, list):
+            return input
+        items: Final = [self._with_short_signed_tool_ids(item) for item in input]
+        return cast("ResponseInputParam", items)  # cast-ok: items retain their input shape
+
+    @staticmethod
+    def _with_short_signed_tool_ids(item: object) -> object:
+        fields: Final = _json_object_or_none(item)
+        if fields is None:
+            return item
+        item_type: Final = fields.get("type")
+        call_id: Final = fields.get("call_id")
+        item_id: Final = fields.get("id")
+        call_update: Final = (
+            {"call_id": "call_" + hashlib.sha256(call_id.encode()).hexdigest()[:48]}
+            if isinstance(item_type, str)
+            and item_type in {"function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"}
+            and isinstance(call_id, str) and THOUGHT_SIGNATURE_SEPARATOR in call_id
+            else {}
+        )
+        prefix: Final = TOOL_CALL_ITEM_ID_PREFIX_BY_TYPE.get(item_type) if isinstance(item_type, str) else None
+        reference_prefix: Final = next(
+            (p for p in TOOL_CALL_ITEM_ID_PREFIX_BY_TYPE.values() if isinstance(item_id, str) and item_id.startswith(p + "_")),
+            None,
+        ) if item_type == "item_reference" else prefix
+        item_update: Final = (
+            {"id": reference_prefix + "_" + hashlib.sha256(item_id.encode()).hexdigest()[:48]}
+            if reference_prefix and isinstance(item_id, str) and item_id.startswith(reference_prefix + "_")
+            and THOUGHT_SIGNATURE_SEPARATOR in item_id
+            else {}
+        )
+        return {**fields, **call_update, **item_update} if call_update or item_update else item
 
     def _drop_foreign_tool_call_item_ids(self, input: str | ResponseInputParam) -> str | ResponseInputParam:
         if self.custom_llm_provider not in _PROVIDERS_VALIDATING_TOOL_CALL_ITEM_IDS or not isinstance(input, list):

@@ -660,6 +660,34 @@ class TestOpenAIResponsesAPIConfig:
         assert replayed_input[1]["id"] == "toolu_01Foreign"
         assert replayed_input[3]["id"] == "srvtoolu_01Foreign"
 
+    @pytest.mark.parametrize("api_base", [None, "https://proxy.example/v1"])
+    def test_transform_replays_signed_tool_ids_without_mutating_input(self, api_base):
+        first = "call_same__thought__" + "a" * 1396
+        second = "call_same__thought__" + "b" * 1396
+        items = [
+            {"type": "function_call", "id": "fc_" + first, "call_id": first, "name": "f", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": first, "output": "ok"},
+            {"type": "function_call", "id": second, "call_id": second, "name": "f", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": second, "output": "ok"},
+            {"type": "item_reference", "id": "fc_" + first},
+            {"type": "function_call", "id": "fc_native", "call_id": "call_native", "name": "f", "arguments": "{}"},
+            {"type": {"unexpected": "value"}, "call_id": first},
+        ]
+        original = copy.deepcopy(items)
+        result = self.config.transform_responses_api_request(
+            model=self.model, input=items, response_api_optional_request_params={},
+            litellm_params={"api_base": api_base}, headers={},
+        )["input"]
+        assert len(first) == 1416
+        assert len(result[0]["call_id"]) <= 64
+        assert result[0]["call_id"] == result[1]["call_id"]
+        assert result[2]["call_id"] == result[3]["call_id"]
+        assert result[0]["call_id"] != result[2]["call_id"]
+        assert result[0]["id"].startswith("fc_") and len(result[0]["id"]) <= 64
+        assert result[4]["id"] == result[0]["id"]
+        assert result[5] == original[5]
+        assert items == original
+
     def test_transform_keeps_foreign_tool_call_item_ids_for_other_providers(self):
         """Providers reusing this config that do not enforce OpenAI's id
         shapes must keep replayed ids untouched."""

@@ -15,6 +15,7 @@ extending this module without touching the streaming iterator or transformation
 logic.
 """
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
@@ -40,7 +41,13 @@ TOOL_CALL_ITEM_ID_PREFIX_BY_TYPE: Final = MappingProxyType(
 
 def openai_shaped_tool_call_item_id(item_type: str, tool_id: str) -> str:
     prefix: Final = TOOL_CALL_ITEM_ID_PREFIX_BY_TYPE.get(item_type)
-    if prefix is None or not tool_id or tool_id.startswith(prefix):
+    if prefix is None or not tool_id:
+        return tool_id
+    from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
+
+    if THOUGHT_SIGNATURE_SEPARATOR in tool_id:
+        return f"{prefix}_{hashlib.sha256(tool_id.encode()).hexdigest()[:48]}"
+    if tool_id.startswith(prefix):
         return tool_id
     return f"{prefix}_{tool_id}"
 

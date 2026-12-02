@@ -160,6 +160,14 @@ class TestCustomToolUtilities:
         assert openai_shaped_tool_call_item_id("function_call", "") == ""
         assert openai_shaped_tool_call_item_id("message", "toolu_01Abc") == "toolu_01Abc"
 
+    def test_signed_call_ids_mint_stable_distinct_short_item_ids(self):
+        first = "call_same__thought__" + "a" * 1396
+        second = "call_same__thought__" + "b" * 1396
+        item_id = openai_shaped_tool_call_item_id("function_call", first)
+        assert item_id.startswith("fc_") and len(item_id) <= 64
+        assert item_id == openai_shaped_tool_call_item_id("function_call", first)
+        assert item_id != openai_shaped_tool_call_item_id("function_call", second)
+
     def test_build_tool_call_item_kwargs_normalizes_item_id_keeps_call_id(self):
         """The streaming item id gets the OpenAI shape while call_id stays raw
         so tool_result pairing (which keys off call_id) keeps working."""
